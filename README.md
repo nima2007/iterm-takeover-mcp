@@ -1,0 +1,108 @@
+# iterm-takeover-mcp
+
+An MCP server for taking over an **existing** iTerm2 session — one you
+opened yourself — and driving it from an AI agent.
+
+The workflow it exists for: you SSH into a machine yourself (nested hops,
+interactive auth, jump hosts, whatever your setup takes), and *then* the
+agent takes over that live session. The agent never dials its own SSH
+connection and never needs your credentials; it types into the session
+you already authenticated, over iTerm2's official Python API.
+
+## Design
+
+This server is deliberately thin and opinionated. It is built around
+one workflow — taking over a session you opened yourself — and a few
+choices that follow from it:
+
+- **Deterministic targeting.** Sessions are addressed by stable session
+  ID, or implicitly by the `user.mcp_enabled` tag when exactly one
+  session carries it. Focus is irrelevant.
+- **Real run semantics.** `run` waits for the command to finish and
+  returns only the new output plus the command's actual exit code
+  (sentinel-based). On timeout it reports `still_running` with the
+  output so far instead of hanging or failing.
+- **Scrollback-aware reads.** `read` returns output new since your last
+  read, scrollback included — built for monitoring long-running
+  commands and daemons.
+- **No guardrails.** No permission tiers, no approval workflow. If a
+  session is tagged or named, the tools can drive it. This server is for
+  machines and sessions you fully control; don't point it at anything
+  you wouldn't hand to the agent directly.
+
+## Requirements
+
+- macOS with iTerm2, **Python API enabled**:
+  *Preferences → General → Magic → Enable Python API*
+- Python 3.10+
+
+## Install
+
+```bash
+git clone https://github.com/nima2007/iterm-takeover-mcp.git
+cd iterm-takeover-mcp
+uv sync            # or: python3 -m venv .venv && .venv/bin/pip install -e .
+```
+
+## Register with Muse Code
+
+```bash
+muse mcp add iterm-takeover --user -- uv run --directory /path/to/iterm-takeover-mcp iterm-takeover-mcp
+```
+
+Or the equivalent entry in `~/.config/muse/settings.json`:
+
+```json
+{
+  "schema_version": 1,
+  "mcpServers": {
+    "iterm-takeover": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["run", "--directory", "/path/to/iterm-takeover-mcp", "iterm-takeover-mcp"]
+    }
+  }
+}
+```
+
+(If you run commands longer than 5 minutes, add `"tool_timeout_sec": 1800`
+to the entry — `run` accepts timeouts up to 1800s.)
+
+## Use
+
+1. Open your session in iTerm2 and SSH in as usual.
+2. Tag the pane, from inside it:
+
+   ```bash
+   printf '\033]1337;SetUserVar=%s=%s\007' mcp_enabled $(echo -n true | base64)
+   ```
+
+   (Or have the agent call `tag_session` with the session's ID from
+   `list_sessions`.)
+3. Run your agent in a *different* terminal/app, and ask it to work in
+   the session. First smoke test: ask it to run `hostname; whoami; pwd`
+   — the hostname should be your innermost SSH host.
+
+One habit to keep: tell the agent not to run `exit`/`logout` unless you
+asked — leaving the innermost shell silently lands it on an intermediate
+host.
+
+## Tools
+
+| Tool | What it does |
+| --- | --- |
+| `list_sessions` | All sessions with IDs, ttys, names, tag and focus status |
+| `run` | Run a single-line shell command; wait; return new output + exit code; `still_running` + partial output on timeout |
+| `read` | Output new since the last read of that session (scrollback included) |
+| `send` | Raw text (optional Enter), never waits — interactive programs, daemons, prompts |
+| `send_control` | Ctrl-C / Ctrl-Z / Ctrl-D / Esc / telnet escape / Enter / Tab |
+| `tag_session` | Set `user.mcp_enabled=true` on a session by ID |
+
+`run`'s sentinel is queued as terminal input right after your command,
+so `run` assumes the session is sitting at a shell prompt. If a program
+is in the foreground (REPL, editor, daemon), use `send`/`send_control`
+and poll with `read`.
+
+## License
+
+MIT

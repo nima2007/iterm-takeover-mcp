@@ -1,0 +1,22 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "iterm-takeover-mcp"
+version = "0.1.2"
+description = "MCP server for taking over an existing iTerm2 session (e.g. an SSH session you opened yourself) via the iTerm2 Python API"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    # FastMCP moved in mcp 2.x; pin to the 1.x line this server is written against.
+    "mcp>=1.2,<2",
+    "iterm2>=2.13",
+]
+
+[project.scripts]
+iterm-takeover-mcp = "iterm_takeover_mcp.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/iterm_takeover_mcp"]

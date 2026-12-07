@@ -8,8 +8,13 @@ addressed by their stable session ID, or implicitly by the
 ``user.mcp_enabled`` tag when exactly one session carries it. There are
 no permission tiers and no approval workflow: if a session is tagged or
 named, the tools can drive it. That is deliberate — this server exists
-for machines and VMs its owner fully controls. Every tool action is
-appended to a local audit log (on by default; see the README).
+for machines and VMs its owner fully controls. One boundary is real,
+though: a session is drivable only if the human enabled it from
+inside the session (user.mcp_enabled). No tool can create that mark,
+and the resolver refuses unenabled sessions even when addressed by
+explicit ID — so the owner always has panes the agent cannot touch.
+Every tool action is appended to a local audit log (on by default;
+see the README).
 
 Tools:
     list_sessions   every session, with IDs, ttys, and tag status
@@ -20,7 +25,6 @@ Tools:
                     snapshot diff, scrollback included)
     send            send raw text (optionally + Enter), never waits
     send_control    send a control character (Ctrl-C, Ctrl-Z, Esc, ...)
-    tag_session     set user.mcp_enabled=true on a session by ID
 
 Requires iTerm2's Python API: Preferences -> General -> Magic ->
 "Enable Python API".
@@ -49,9 +53,12 @@ mcp = FastMCP(
         "sessions and their tags, run to execute shell commands and get "
         "their output and exit code, read to collect new output from "
         "long-running processes, send/send_control for interactive "
-        "programs. Never run exit/logout in a taken-over session unless "
-        "the user asked for it: leaving the innermost shell may silently "
-        "land you on an intermediate host."
+        "programs. Only sessions the user enabled from inside the "
+        "session can be driven; there is no tool to enable one, so do "
+        "not ask for IDs as a workaround — ask the user to enable the "
+        "session at their terminal instead. Never run exit/logout in a "
+        "taken-over session unless the user asked for it: leaving the "
+        "innermost shell may silently land you on an intermediate host."
     ),
 )
 
@@ -175,9 +182,9 @@ _TERMID_RE = re.compile(rf"^w\d+t\d+p\d+\.(?P<uuid>{_UUID_RE})$")
 
 TAG_VARIABLE = "user.mcp_enabled"
 TAG_HINT = (
-    "Tag a session by running this inside it:\n"
-    "    printf '\\033]1337;SetUserVar=%s=%s\\007' mcp_enabled $(echo -n true | base64)\n"
-    "or call tag_session with its session ID from list_sessions."
+    "A session is enabled for control by running this inside it — "
+    "only the human at the terminal can do this:\n"
+    "    printf '\\033]1337;SetUserVar=%s=%s\\007' mcp_enabled $(echo -n true | base64)"
 )
 
 
@@ -214,7 +221,9 @@ async def _is_tagged(session: iterm2.Session) -> bool:
 
 async def _resolve(app: iterm2.App, session_id: str | None) -> iterm2.Session:
     """Resolve the target session: explicit ID wins; otherwise the one
-    tagged session; otherwise a helpful error."""
+    tagged session; otherwise a helpful error. Either way, the session
+    must be enabled (user.mcp_enabled set by the human from inside it);
+    an unenabled session is refused even when addressed by ID."""
     if session_id:
         session = app.get_session_by_id(_normalize_session_id(session_id))
         if session is None:
@@ -223,13 +232,18 @@ async def _resolve(app: iterm2.App, session_id: str | None) -> iterm2.Session:
             raise RuntimeError(
                 f"Session '{session_id}' not found. Call list_sessions for live IDs."
             )
+        if not await _is_tagged(session):
+            raise RuntimeError(
+                f"Session {session.session_id} is not enabled for control. "
+                + TAG_HINT
+            )
         return session
 
     tagged = [s for s in _all_sessions(app) if await _is_tagged(s)]
     if len(tagged) == 1:
         return tagged[0]
     if not tagged:
-        raise RuntimeError("No session is tagged for takeover. " + TAG_HINT)
+        raise RuntimeError("No session is enabled for control. " + TAG_HINT)
     ids = ", ".join(s.session_id for s in tagged)
     raise RuntimeError(
         f"{len(tagged)} sessions are tagged ({ids}); pass session_id to pick one."
@@ -320,23 +334,6 @@ async def list_sessions() -> str:
                 f"  {r['name']}{suffix}"
             )
         return "\n".join(lines)
-
-    return await _call(_impl)
-
-
-@mcp.tool()
-async def tag_session(session_id: str) -> str:
-    """Tag a session for takeover by setting user.mcp_enabled=true on it.
-
-    Args:
-        session_id: The session ID (from list_sessions).
-    """
-
-    async def _impl(app: iterm2.App) -> str:
-        session = await _resolve(app, session_id)
-        await session.async_set_variable(TAG_VARIABLE, "true")
-        _audit({"tool": "tag_session", "session": session.session_id})
-        return f"Tagged session {session.session_id} ({TAG_VARIABLE}=true)"
 
     return await _call(_impl)
 

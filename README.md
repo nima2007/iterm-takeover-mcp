@@ -25,10 +25,15 @@ choices that follow from it:
 - **Scrollback-aware reads.** `read` returns output new since your last
   read, scrollback included — built for monitoring long-running
   commands and daemons.
-- **No guardrails.** No permission tiers, no approval workflow. If a
-  session is tagged or named, the tools can drive it. This server is for
-  machines and sessions you fully control; don't point it at anything
-  you wouldn't hand to the agent directly.
+- **No guardrails inside an enabled session.** No permission tiers,
+  no approval workflow. This server is for machines and sessions you
+  fully control; don't point it at anything you wouldn't hand to the
+  agent directly.
+- **Human-enabled, and enforced.** A session can be driven only if
+  you enabled it from inside that session (`user.mcp_enabled`). No
+  tool can create that mark, and the server refuses unenabled
+  sessions even when an agent addresses them by explicit ID — so you
+  always have panes the agent cannot read or touch.
 - **Audited, not gated.** Every tool action is appended to a local
   audit log (below), so you can review afterwards exactly what the
   agent did in your session.
@@ -107,14 +112,32 @@ VS Code spells the top-level key `"servers"` instead of
 ## Use
 
 1. Open your session in iTerm2 and SSH in as usual.
-2. Tag the pane, from inside it:
+2. Enable the pane for control, from inside it. Only you can do
+   this; no tool can:
 
    ```bash
    printf '\033]1337;SetUserVar=%s=%s\007' mcp_enabled $(echo -n true | base64)
    ```
 
-   (Or have the agent call `tag_session` with the session's ID from
-   `list_sessions`.)
+   Typing that per pane gets old, so either make it a shell function
+   that also badges the pane (enabled panes become visibly marked,
+   private ones stay unbadged):
+
+   ```bash
+   # ~/.zshrc or ~/.bashrc
+   tagme() {
+     printf '\033]1337;SetUserVar=%s=%s\007' mcp_enabled "$(echo -n true | base64)"
+     printf '\033]1337;SetBadgeFormat=%s\007' "$(echo -n 'MCP' | base64)"
+   }
+   untagme() {
+     printf '\033]1337;SetUserVar=%s=%s\007' mcp_enabled "$(echo -n false | base64)"
+     printf '\033]1337;SetBadgeFormat=%s\007' ""
+   }
+   ```
+
+   Or copy `scripts/tag_current_session.py` from this repo into
+   `~/Library/Application Support/iTerm2/Scripts/` and enable the
+   current pane from iTerm's Scripts menu instead.
 3. Run your agent in a *different* terminal/app, and ask it to work in
    the session. First smoke test: ask it to run `hostname; whoami; pwd`
    — the hostname should be your innermost SSH host.
@@ -132,7 +155,6 @@ host.
 | `read` | Output new since the last read of that session (scrollback included) |
 | `send` | Raw text (optional Enter), never waits — interactive programs, daemons, prompts |
 | `send_control` | Ctrl-C / Ctrl-Z / Ctrl-D / Esc / telnet escape / Enter / Tab |
-| `tag_session` | Set `user.mcp_enabled=true` on a session by ID |
 
 `run`'s sentinel is queued as terminal input right after your command,
 so `run` assumes the session is sitting at a shell prompt. If a program
@@ -153,8 +175,8 @@ session ID, plus per-tool detail:
 - `send`: character count and a 100-character preview (this is the
   interactive channel, where prompts — occasionally sensitive ones —
   get answered).
-- `read`, `list_sessions`, `tag_session`, `send_control`: what was
-  asked and how much came back.
+- `read`, `list_sessions`, `send_control`: what was asked and how
+  much came back.
 
 Treat the file like your shell history: it can contain sensitive
 command text. To move it, set `ITERM_TAKEOVER_AUDIT_LOG` to a path in

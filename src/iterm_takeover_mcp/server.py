@@ -8,7 +8,8 @@ addressed by their stable session ID, or implicitly by the
 ``user.mcp_enabled`` tag when exactly one session carries it. There are
 no permission tiers and no approval workflow: if a session is tagged or
 named, the tools can drive it. That is deliberate — this server exists
-for machines and VMs its owner fully controls.
+for machines and VMs its owner fully controls. Every tool action is
+appended to a local audit log (on by default; see the README).
 
 Tools:
     list_sessions   every session, with IDs, ttys, and tag status
@@ -28,8 +29,13 @@ Requires iTerm2's Python API: Preferences -> General -> Magic ->
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
+import os
+import pathlib
 import re
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 import iterm2
@@ -102,6 +108,61 @@ def _session_lock(session_id: str) -> asyncio.Lock:
     if lock is None:
         lock = _session_locks[session_id] = asyncio.Lock()
     return lock
+
+
+# ---------------------------------------------------------------------------
+# Audit log: one JSON line per tool action, appended to a local file.
+# On by default. Location: $ITERM_TAKEOVER_AUDIT_LOG, or
+# ~/.local/share/iterm-takeover-mcp/audit.jsonl. Set the variable to
+# "off" to disable. The file is created 0600: like your shell history,
+# it can contain sensitive command text — treat it accordingly.
+# ---------------------------------------------------------------------------
+
+_AUDIT_ENV = "ITERM_TAKEOVER_AUDIT_LOG"
+
+
+def _audit_log_path() -> pathlib.Path | None:
+    raw = os.environ.get(_AUDIT_ENV)
+    if raw is not None:
+        if raw.strip().lower() in ("", "off", "none", "disable", "disabled"):
+            return None
+        return pathlib.Path(raw).expanduser()
+    return (
+        pathlib.Path.home()
+        / ".local"
+        / "share"
+        / "iterm-takeover-mcp"
+        / "audit.jsonl"
+    )
+
+
+def _audit(event: dict[str, Any]) -> None:
+    """Append one event to the audit log. Never raises: auditing must
+    not break the tool it records."""
+    try:
+        path = _audit_log_path()
+        if path is None:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        record = {"ts": datetime.now(timezone.utc).isoformat(), **event}
+        line = json.dumps(record, ensure_ascii=False) + "\n"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, line.encode("utf-8"))
+        finally:
+            os.close(fd)
+    except Exception:
+        pass
+
+
+def _output_fingerprint(output: str) -> dict[str, Any]:
+    """Outputs are fingerprinted, not stored: an audit trail needs to
+    show what ran and whether it succeeded, and the terminal's own
+    scrollback retains what the command printed."""
+    return {
+        "output_chars": len(output),
+        "output_sha256": hashlib.sha256(output.encode("utf-8")).hexdigest()[:12],
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -243,6 +304,7 @@ async def list_sessions() -> str:
                             "active": session is active,
                         }
                     )
+        _audit({"tool": "list_sessions", "sessions": len(rows)})
         if not rows:
             return "No iTerm2 sessions found."
         lines = []
@@ -273,6 +335,7 @@ async def tag_session(session_id: str) -> str:
     async def _impl(app: iterm2.App) -> str:
         session = await _resolve(app, session_id)
         await session.async_set_variable(TAG_VARIABLE, "true")
+        _audit({"tool": "tag_session", "session": session.session_id})
         return f"Tagged session {session.session_id} ({TAG_VARIABLE}=true)"
 
     return await _call(_impl)
@@ -350,6 +413,15 @@ async def run(
                 output = _extract_output(
                     lines, first, baseline_prompt, command, marker
                 )
+                _audit(
+                    {
+                        "tool": "run",
+                        "session": session.session_id,
+                        "command": command,
+                        "status": "session_closed",
+                        **_output_fingerprint(output),
+                    }
+                )
                 return (
                     "status: session_closed\n"
                     f"session: {session.session_id}\n---\n{output}"
@@ -361,11 +433,31 @@ async def run(
         lines, first, _ = await _snapshot(session)
         output = _extract_output(lines, first, baseline_prompt, command, marker)
         if exit_code is not None:
+            _audit(
+                {
+                    "tool": "run",
+                    "session": session.session_id,
+                    "command": command,
+                    "status": "completed",
+                    "exit_code": exit_code,
+                    **_output_fingerprint(output),
+                }
+            )
             return (
                 "status: completed\n"
                 f"exit_code: {exit_code}\n"
                 f"session: {session.session_id}\n---\n{output}"
             )
+        _audit(
+            {
+                "tool": "run",
+                "session": session.session_id,
+                "command": command,
+                "status": "still_running",
+                "timeout_sec": timeout_sec,
+                **_output_fingerprint(output),
+            }
+        )
         return (
             "status: still_running\n"
             f"session: {session.session_id}\n"
@@ -461,14 +553,21 @@ async def read(session_id: str | None = None, reset: bool = False) -> str:
             start, end = await _line_span(session)
             first = max(start, end - session.grid_size.height)
             text = await _fetch_text(session, first, end)
-            return text if text else "(no output)"
+            result = text if text else "(no output)"
+            _audit(
+                {"tool": "read", "session": sid, "returned_chars": len(result)}
+            )
+            return result
 
         old = _snapshots[sid]
         _snapshots[sid] = lines
         new_lines = _diff_new_lines(old, lines)
         if not new_lines:
+            _audit({"tool": "read", "session": sid, "returned_chars": 0})
             return "(no new output)"
-        return "\n".join(new_lines)
+        result = "\n".join(new_lines)
+        _audit({"tool": "read", "session": sid, "returned_chars": len(result)})
+        return result
 
     return await _call(_impl)
 
@@ -523,6 +622,15 @@ async def send(
     session = await _resolve_session(session_id)
     async with _session_lock(session.session_id):
         await session.async_send_text(text + ("\r" if press_enter else ""))
+    _audit(
+        {
+            "tool": "send",
+            "session": session.session_id,
+            "chars": len(text),
+            "preview": text[:100],
+            "press_enter": press_enter,
+        }
+    )
     return f"Sent {len(text)} character(s) to session {session.session_id}"
 
 
@@ -562,6 +670,13 @@ async def send_control(character: str, session_id: str | None = None) -> str:
         session = await _resolve_session(session_id)
         async with _session_lock(session.session_id):
             await session.async_send_text(chr(code))
+        _audit(
+            {
+                "tool": "send_control",
+                "session": session.session_id,
+                "character": label,
+            }
+        )
         return f"Sent {label} to session {session.session_id}"
 
     return await _impl()

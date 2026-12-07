@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "iterm-takeover-mcp"
-version = "0.1.2"
+version = "0.2.0"
 description = "MCP server for taking over an existing iTerm2 session (e.g. an SSH session you opened yourself) via the iTerm2 Python API"
 readme = "README.md"
 requires-python = ">=3.10"

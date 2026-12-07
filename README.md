@@ -29,6 +29,9 @@ choices that follow from it:
   session is tagged or named, the tools can drive it. This server is for
   machines and sessions you fully control; don't point it at anything
   you wouldn't hand to the agent directly.
+- **Audited, not gated.** Every tool action is appended to a local
+  audit log (below), so you can review afterwards exactly what the
+  agent did in your session.
 
 ## Requirements
 
@@ -102,6 +105,27 @@ host.
 so `run` assumes the session is sitting at a shell prompt. If a program
 is in the foreground (REPL, editor, daemon), use `send`/`send_control`
 and poll with `read`.
+
+## Audit log
+
+Every tool action is appended as one JSON line to
+`~/.local/share/iterm-takeover-mcp/audit.jsonl` (created with `0600`
+permissions). Each line carries a UTC timestamp, the tool, and the
+session ID, plus per-tool detail:
+
+- `run`: the full command, its status, and its exit code. The output
+  itself is *not* stored — only its length and a truncated SHA-256, so
+  you can verify what came back against the terminal's scrollback
+  without the log duplicating it.
+- `send`: character count and a 100-character preview (this is the
+  interactive channel, where prompts — occasionally sensitive ones —
+  get answered).
+- `read`, `list_sessions`, `tag_session`, `send_control`: what was
+  asked and how much came back.
+
+Treat the file like your shell history: it can contain sensitive
+command text. To move it, set `ITERM_TAKEOVER_AUDIT_LOG` to a path in
+the server's environment; set it to `off` to disable logging.
 
 ## License
 

@@ -135,9 +135,13 @@ VS Code spells the top-level key `"servers"` instead of
    }
    ```
 
-   Or copy `scripts/tag_current_session.py` from this repo into
-   `~/Library/Application Support/iTerm2/Scripts/` and enable the
-   current pane from iTerm's Scripts menu instead.
+   Or copy `scripts/tag_current_session.py` and
+   `scripts/untag_current_session.py` from this repo into
+   `~/Library/Application Support/iTerm2/Scripts/` and enable or
+   disable the current pane from iTerm's Scripts menu instead. The
+   helpers badge and un-badge the pane just like the shell functions
+   (the badge is set by typing the badge printf into the pane, so
+   run them at a shell prompt).
 3. Run your agent in a *different* terminal/app, and ask it to work in
    the session. First smoke test: ask it to run `hostname; whoami; pwd`
    — the hostname should be your innermost SSH host.

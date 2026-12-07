@@ -41,35 +41,68 @@ choices that follow from it:
 
 ## Install
 
+With uv:
+
 ```bash
 git clone https://github.com/nima2007/iterm-takeover-mcp.git
 cd iterm-takeover-mcp
-uv sync            # or: python3 -m venv .venv && .venv/bin/pip install -e .
+uv sync
 ```
 
-## Register with Muse Code
+Without uv, using a plain virtual environment (requires Python 3.10+
+already installed):
 
 ```bash
-muse mcp add iterm-takeover --user -- uv run --directory /path/to/iterm-takeover-mcp iterm-takeover-mcp
+git clone https://github.com/nima2007/iterm-takeover-mcp.git
+cd iterm-takeover-mcp
+python3 -m venv .venv
+.venv/bin/pip install -e .
 ```
 
-Or the equivalent entry in `~/.config/muse/settings.json`:
+## Register with your MCP client
+
+This is a standard stdio MCP server — any MCP client can launch it.
+What every registration below comes down to is one command:
+
+- **uv install:** command `uv`, args
+  `["run", "--directory", "/path/to/iterm-takeover-mcp", "iterm-takeover-mcp"]`
+- **venv install:** command
+  `/path/to/iterm-takeover-mcp/.venv/bin/iterm-takeover-mcp`, no args
+
+### Muse Code
+
+```bash
+# uv install
+muse mcp add iterm-takeover --user -- uv run --directory /path/to/iterm-takeover-mcp iterm-takeover-mcp
+
+# venv install (no uv involved when the server starts)
+muse mcp add iterm-takeover --user -- /path/to/iterm-takeover-mcp/.venv/bin/iterm-takeover-mcp
+```
+
+(If you run commands longer than 5 minutes, add `"tool_timeout_sec": 1800`
+to the server's entry in `~/.config/muse/settings.json` — `run`
+accepts timeouts up to 1800s.)
+
+### Other clients
+
+Most other clients (Claude Desktop, Cursor, and many more) take the
+same JSON shape in their MCP settings file — for example
+`claude_desktop_config.json` or `mcp.json`:
 
 ```json
 {
-  "schema_version": 1,
   "mcpServers": {
     "iterm-takeover": {
-      "type": "stdio",
-      "command": "uv",
-      "args": ["run", "--directory", "/path/to/iterm-takeover-mcp", "iterm-takeover-mcp"]
+      "command": "/path/to/iterm-takeover-mcp/.venv/bin/iterm-takeover-mcp",
+      "args": []
     }
   }
 }
 ```
 
-(If you run commands longer than 5 minutes, add `"tool_timeout_sec": 1800`
-to the entry — `run` accepts timeouts up to 1800s.)
+(For the uv install, use `"command": "uv"` with the args shown above.
+VS Code spells the top-level key `"servers"` instead of
+`"mcpServers"`.)
 
 ## Use
 

@@ -145,7 +145,32 @@ VS Code spells the top-level key `"servers"` instead of
    disable the current pane from iTerm's Scripts menu instead. The
    helpers badge and un-badge the pane just like the shell functions
    (the badge is set by typing the badge printf into the pane, so
-   run them at a shell prompt).
+   run them at a shell prompt). The Scripts menu needs iTerm's
+   Python runtime first, a one-time install from Scripts, Manage,
+   Install Python Runtime. The download is a full bundled Python,
+   so give it a few minutes.
+
+   Or bind the full printf text to a key, so nothing needs to exist
+   on any remote machine and it works at any SSH depth. In iTerm,
+   Settings, Keys, Key Bindings, add a binding, press your shortcut
+   (Ctrl+Cmd+M to tag, Ctrl+Cmd+U to untag are free on most setups),
+   set the action to Send Text, paste one line, and press Return at
+   the end of the field so the command executes when you hit the key:
+
+   ```bash
+   printf '\033]1337;SetUserVar=%s=%s\007' mcp_enabled "$(echo -n true | base64)"; printf '\033]1337;SetBadgeFormat=%s\007' "$(echo -n 'MCP' | base64)"
+   ```
+
+   ```bash
+   printf '\033]1337;SetUserVar=%s=%s\007' mcp_enabled "$(echo -n false | base64)"; printf '\033]1337;SetBadgeFormat=%s\007' ""
+   ```
+
+   The key binding needs a shell prompt in the pane, since the text
+   has to run as a command in the innermost shell. If a pane is
+   mid-program, use the Scripts menu helper instead. One more
+   caveat: plain SSH chains pass the sequence untouched, but tmux
+   in the middle swallows it unless passthrough is turned on, so
+   use the Scripts menu for a pane inside tmux too.
 3. Run your agent in a *different* terminal/app, and ask it to work in
    the session. First smoke test: ask it to run `hostname; whoami; pwd`
    The hostname should be your innermost SSH host.

@@ -25,6 +25,10 @@ choices that follow from it:
 - **Scrollback-aware reads.** `read` returns output new since your last
   read, scrollback included, built for monitoring long-running
   commands and daemons.
+- **Verified file writes.** `write_file` creates a file from exact
+  content, typed as a heredoc (collected by the shell, never executed
+  line by line), then reads back its SHA-256. A success result means
+  the bytes on the machine match what the agent sent.
 - **No guardrails inside an enabled session.** No permission tiers,
   no approval workflow. This server is for machines and sessions you
   fully control; don't point it at anything you wouldn't hand to the
@@ -156,6 +160,7 @@ host.
 | --- | --- |
 | `list_sessions` | All sessions with IDs, ttys, names, tag and focus status |
 | `run` | Run a single-line shell command; wait; return new output + exit code; `still_running` + partial output on timeout |
+| `write_file` | Create/overwrite a file with exact content; verified by SHA-256 read-back; optional chmod +x |
 | `read` | Output new since the last read of that session (scrollback included) |
 | `send` | Raw text (optional Enter), never waits; interactive programs, daemons, prompts |
 | `send_control` | Ctrl-C / Ctrl-Z / Ctrl-D / Esc / telnet escape / Enter / Tab |
@@ -164,6 +169,12 @@ host.
 so `run` assumes the session is sitting at a shell prompt. If a program
 is in the foreground (REPL, editor, daemon), use `send`/`send_control`
 and poll with `read`.
+
+`run` is deliberately single-line, so putting a script or config file
+on the machine is `write_file`'s job. The workaround agents reach for
+otherwise, encoding the file as base64 to fit it on one `run` line,
+works but leaves an unreadable blob in the audit log and the terminal.
+`write_file` keeps both readable and proves the write landed intact.
 
 ## Audit log
 
@@ -176,6 +187,9 @@ session ID, plus per-tool detail:
   itself is *not* stored, only its length and a truncated SHA-256, so
   you can verify what came back against the terminal's scrollback
   without the log duplicating it.
+- `write_file`: the path, line and byte counts, and the content's
+  SHA-256, plus the read-back hash when it differs. The content
+  itself is not stored.
 - `send`: character count and a 100-character preview (this is the
   interactive channel, where prompts (occasionally sensitive ones)
   get answered).

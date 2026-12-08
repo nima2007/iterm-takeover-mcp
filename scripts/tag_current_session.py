@@ -4,8 +4,8 @@ iterm-takeover-mcp control.
 Install: copy this file to
     ~/Library/Application Support/iTerm2/Scripts/tag_current_session.py
 Then, in iTerm2: Scripts > tag_current_session. It sets
-user.mcp_enabled=true on the current session — the mark the MCP
-server requires before it will drive a session — and badges the
+user.mcp_enabled=true on the current session (the mark the MCP
+server requires before it will drive a session) and badges the
 pane "MCP" so enabled panes are visible at a glance.
 
 The badge is set by typing the SetBadgeFormat printf into the pane

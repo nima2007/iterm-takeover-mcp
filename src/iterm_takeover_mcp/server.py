@@ -7,12 +7,12 @@ drive *that* session over iTerm2's official Python API. Sessions are
 addressed by their stable session ID, or implicitly by the
 ``user.mcp_enabled`` tag when exactly one session carries it. There are
 no permission tiers and no approval workflow: if a session is tagged or
-named, the tools can drive it. That is deliberate — this server exists
+named, the tools can drive it. That is deliberate: this server exists
 for machines and VMs its owner fully controls. One boundary is real,
 though: a session is drivable only if the human enabled it from
 inside the session (user.mcp_enabled). No tool can create that mark,
 and the resolver refuses unenabled sessions even when addressed by
-explicit ID — so the owner always has panes the agent cannot touch.
+explicit ID, so the owner always has panes the agent cannot touch.
 Every tool action is appended to a local audit log (on by default;
 see the README). The server also writes one line to a startup log
 each time the process starts and stops, so a client reporting "the
@@ -23,6 +23,9 @@ Tools:
     run             run a shell command, wait for it, return new output
                     and the real exit code (sentinel-based); on timeout
                     returns status "still_running" plus output so far
+    write_file      create/overwrite a file with exact content, typed
+                    as a heredoc and verified by reading back the
+                    file's SHA-256 and comparing it to the content's
     read            return output since the last read (per-session
                     snapshot diff, scrollback included)
     send            send raw text (optionally + Enter), never waits
@@ -48,7 +51,7 @@ from typing import Any
 import iterm2
 from mcp.server.fastmcp import FastMCP
 
-__version__ = "2.0.2"
+__version__ = "2.1.0"
 
 mcp = FastMCP(
     "iterm-takeover-mcp",
@@ -56,11 +59,13 @@ mcp = FastMCP(
         "Drive an existing iTerm2 session that the user opened and tagged "
         "themselves (typically an SSH session). Use list_sessions to see "
         "sessions and their tags, run to execute shell commands and get "
-        "their output and exit code, read to collect new output from "
+        "their output and exit code, write_file to create files on the "
+        "machine with exact content (verified by SHA-256; use it instead "
+        "of encoding a file into a run command), read to collect new output from "
         "long-running processes, send/send_control for interactive "
         "programs. Only sessions the user enabled from inside the "
         "session can be driven; there is no tool to enable one, so do "
-        "not ask for IDs as a workaround — ask the user to enable the "
+        "not ask for IDs as a workaround; ask the user to enable the "
         "session at their terminal instead. Never run exit/logout in a "
         "taken-over session unless the user asked for it: leaving the "
         "innermost shell may silently land you on an intermediate host."
@@ -105,7 +110,7 @@ async def _call(fn):  # type: ignore[no-untyped-def]
 
 async def _resolve_session(session_id: str | None) -> iterm2.Session:
     """Resolve the target session via _call. Resolution has no side
-    effects, so retrying it on a fresh connection is always safe —
+    effects, so retrying it on a fresh connection is always safe,
     unlike retrying a tool that may already have sent text."""
     return await _call(lambda app: _resolve(app, session_id))
 
@@ -127,7 +132,7 @@ def _session_lock(session_id: str) -> asyncio.Lock:
 # On by default. Location: $ITERM_TAKEOVER_AUDIT_LOG, or
 # ~/.local/share/iterm-takeover-mcp/audit.jsonl. Set the variable to
 # "off" to disable. The file is created 0600: like your shell history,
-# it can contain sensitive command text — treat it accordingly.
+# it can contain sensitive command text; treat it accordingly.
 # ---------------------------------------------------------------------------
 
 _AUDIT_ENV = "ITERM_TAKEOVER_AUDIT_LOG"
@@ -235,7 +240,7 @@ _TERMID_RE = re.compile(rf"^w\d+t\d+p\d+\.(?P<uuid>{_UUID_RE})$")
 
 TAG_VARIABLE = "user.mcp_enabled"
 TAG_HINT = (
-    "A session is enabled for control by running this inside it — "
+    "A session is enabled for control by running this inside it, "
     "only the human at the terminal can do this:\n"
     "    printf '\\033]1337;SetUserVar=%s=%s\\007' mcp_enabled $(echo -n true | base64)"
 )
@@ -402,7 +407,7 @@ async def run(
     Sends the command, then a sentinel echo; when the sentinel prints,
     returns only the new output and the command's real exit code. If the
     command is still running at timeout, returns status "still_running"
-    with the output so far — the command keeps running in the session;
+    with the output so far; the command keeps running in the session;
     use read to collect more output and send_control to interrupt it.
 
     The sentinel is queued as terminal input right after the command, so
@@ -416,7 +421,8 @@ async def run(
     """
     if "\n" in command:
         raise ValueError(
-            "run takes a single-line command; use send for multi-line input."
+            "run takes a single-line command; use write_file to create "
+            "a file, or send for raw multi-line input."
         )
     timeout_sec = max(1.0, min(float(timeout_sec), 1800.0))
 
@@ -430,7 +436,7 @@ async def run(
     async with _session_lock(session.session_id):
         base_lines, base_first, _ = await _snapshot(session)
         # The command is typed onto the prompt line: the last non-blank
-        # line at baseline. Absolute line indices are stable addresses —
+        # line at baseline. Absolute line indices are stable addresses:
         # lines keep their index as they scroll into the history buffer,
         # and new lines only ever append at the end. But note the span
         # *end* cannot be used as a baseline: output first fills blank
@@ -554,7 +560,7 @@ def _extract_output(
 
     # Collect lines until the sentinel *output* line (marker + digits,
     # alone on its line). Lines that merely contain the marker are the
-    # sentinel command being echoed — by the shell at its prompt, or as
+    # sentinel command being echoed, whether by the shell at its prompt or as
     # a bare line by the tty line discipline when the queued input
     # arrives while the command is still starting (a timing race that
     # otherwise truncates the output to nothing). Skip those.
@@ -569,6 +575,240 @@ def _extract_output(
     while out and not out[-1].strip():
         out.pop()
     return "\n".join(out)
+
+
+def _shell_quote(value: str) -> str:
+    """Single-quote a string for a POSIX shell (bash, zsh, sh)."""
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+@mcp.tool()
+async def write_file(
+    path: str,
+    content: str,
+    session_id: str | None = None,
+    make_executable: bool = False,
+    timeout_sec: float = 120,
+) -> str:
+    """Create or overwrite a file in the target session, verified.
+
+    Types the content into the session as a quoted heredoc (the shell
+    collects the lines; they are not executed), then reads back the
+    file's SHA-256 and compares it with the content's hash. Status
+    "ok" means the bytes on the machine are exactly the content given
+    here. Use this to put a script or config file on the machine.
+    run is single-line by design and send has no completion signal,
+    so never encode content (base64 or otherwise) to squeeze it into
+    a run command; that leaves an unreadable blob in the audit log
+    and in the terminal.
+
+    The content lands as given, with two normalizations: line endings
+    become LF, and a trailing newline is added if one is missing.
+    Like run, this assumes the session is at a shell prompt.
+
+    Args:
+        path: Destination path on the machine the session is logged
+            into (absolute, or relative to the shell's directory).
+        content: The file's full text content.
+        session_id: Target session ID. Omit to use the tagged session.
+        make_executable: Also chmod +x the file (for scripts).
+        timeout_sec: Seconds to wait for the write and its
+            verification to finish.
+    """
+    if not path or "\n" in path or "\r" in path:
+        raise ValueError("path must be a single non-empty line.")
+    timeout_sec = max(1.0, min(float(timeout_sec), 1800.0))
+
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
+    payload = content if (not content or content.endswith("\n")) else content + "\n"
+    payload_bytes = payload.encode("utf-8")
+    expected_sha = hashlib.sha256(payload_bytes).hexdigest()
+    line_count = payload.count("\n")
+
+    delimiter = f"__TAKEOVER_WRITE_{uuid.uuid4().hex[:12]}__"
+    while delimiter in payload:
+        delimiter = f"__TAKEOVER_WRITE_{uuid.uuid4().hex[:12]}__"
+
+    quoted = _shell_quote(path)
+    verify_command = (
+        f"sha256sum {quoted} 2>/dev/null || shasum -a 256 {quoted}"
+    )
+
+    # Resolution is side-effect free. The typing phase below must NOT
+    # be retried as a whole (same rule as run): retyping would append
+    # a second heredoc to whatever the shell is now doing.
+    session = await _resolve_session(session_id)
+    app = await _get_app()
+
+    async with _session_lock(session.session_id):
+        base_lines, base_first, _ = await _snapshot(session)
+        baseline_prompt = base_first
+        for i in range(len(base_lines) - 1, -1, -1):
+            if base_lines[i].strip():
+                baseline_prompt = base_first + i
+                break
+
+        marker = f"__TAKEOVER_WROTE_{uuid.uuid4().hex[:10]}_"
+        marker_re = re.compile(
+            re.escape(marker) + r"(\d+)\.(\d+)\.(\d+)"
+        )
+
+        await session.async_send_text(f"cat > {quoted} <<'{delimiter}'\r")
+        if payload:
+            chunk = ""
+            for piece in payload.split("\n")[:-1]:
+                line = piece + "\n"
+                if len(chunk) + len(line) > 8000:
+                    await session.async_send_text(chunk.replace("\n", "\r"))
+                    chunk = ""
+                chunk += line
+            if chunk:
+                await session.async_send_text(chunk.replace("\n", "\r"))
+        await session.async_send_text(f"{delimiter}\r")
+        await session.async_send_text("__tw_cat_rc=$?; __tw_chmod_rc=0\r")
+        if make_executable:
+            await session.async_send_text(f"chmod +x {quoted}\r")
+            await session.async_send_text("__tw_chmod_rc=$?\r")
+        await session.async_send_text(verify_command + "\r")
+        await session.async_send_text("__tw_verify_rc=$?\r")
+        await session.async_send_text(
+            f"echo {marker}$__tw_cat_rc.$__tw_chmod_rc.$__tw_verify_rc\r"
+        )
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_sec
+        codes: tuple[int, int, int] | None = None
+        while True:
+            text, _, _ = await _tail_text(session)
+            m = marker_re.search(text)
+            if m:
+                codes = (
+                    int(m.group(1)),
+                    int(m.group(2)),
+                    int(m.group(3)),
+                )
+                break
+            if app.get_session_by_id(session.session_id) is None:
+                _audit(
+                    {
+                        "tool": "write_file",
+                        "session": session.session_id,
+                        "path": path,
+                        "lines": line_count,
+                        "bytes": len(payload_bytes),
+                        "sha256": expected_sha,
+                        "make_executable": make_executable,
+                        "status": "session_closed",
+                    }
+                )
+                return (
+                    "status: session_closed\n"
+                    f"path: {path}\n"
+                    f"session: {session.session_id}\n"
+                )
+            if loop.time() >= deadline:
+                break
+            await asyncio.sleep(0.25)
+
+        lines, first, _ = await _snapshot(session)
+        region_start = max(0, baseline_prompt - first + 1)
+        for i in range(len(lines) - 1, -1, -1):
+            if lines[i].strip() == delimiter:
+                region_start = i + 1
+                break
+        region_lines = [
+            line for line in lines[region_start:] if marker not in line
+        ]
+        region_text = "\n".join(region_lines).strip()
+        actual_sha: str | None = None
+        for line in region_lines:
+            if "sha256sum" in line or "shasum" in line:
+                continue  # the verify command's own echo line
+            hex_match = re.search(r"\b([0-9a-f]{64})\b", line)
+            if hex_match:
+                actual_sha = hex_match.group(1)
+                break
+
+        header = (
+            f"path: {path}\n"
+            f"bytes: {len(payload_bytes)}\n"
+            f"lines: {line_count}\n"
+            f"session: {session.session_id}\n"
+        )
+        audit_event: dict[str, Any] = {
+            "tool": "write_file",
+            "session": session.session_id,
+            "path": path,
+            "lines": line_count,
+            "bytes": len(payload_bytes),
+            "sha256": expected_sha,
+            "make_executable": make_executable,
+        }
+        if actual_sha is not None:
+            audit_event["actual_sha256"] = actual_sha
+
+        if codes is None:
+            _audit({**audit_event, "status": "timeout"})
+            return (
+                "status: timeout\n"
+                + header
+                + "note: no completion marker within the timeout. The "
+                "input is queued in order, so the write may still land; "
+                "check with read. If the shell is sitting at a "
+                "continuation prompt (the session was not at a shell "
+                "prompt when the write started), send_control C clears "
+                "it.\n---\n"
+                + region_text
+            )
+        cat_rc, chmod_rc, verify_rc = codes
+        audit_event.update(
+            {"cat_rc": cat_rc, "chmod_rc": chmod_rc, "verify_rc": verify_rc}
+        )
+        if cat_rc != 0:
+            _audit({**audit_event, "status": "error"})
+            return (
+                "status: error\n"
+                + header
+                + f"note: the write command exited {cat_rc}; the file "
+                "was not written, or not completely.\n---\n"
+                + region_text
+            )
+        if make_executable and chmod_rc != 0:
+            _audit({**audit_event, "status": "chmod_failed"})
+            return (
+                "status: chmod_failed\n"
+                + header
+                + f"note: the file was written, but chmod +x exited "
+                f"{chmod_rc}.\n---\n"
+                + region_text
+            )
+        if actual_sha is None:
+            _audit({**audit_event, "status": "unverified"})
+            return (
+                "status: unverified\n"
+                + header
+                + f"expected_sha256: {expected_sha}\n"
+                + f"note: the write succeeded but no SHA-256 could be "
+                f"read back (verify exit {verify_rc}), so the content "
+                "is not confirmed.\n---\n"
+                + region_text
+            )
+        if actual_sha != expected_sha:
+            _audit({**audit_event, "status": "hash_mismatch"})
+            return (
+                "status: hash_mismatch\n"
+                + header
+                + f"expected_sha256: {expected_sha}\n"
+                + f"actual_sha256: {actual_sha}\n"
+                + "note: the file on the machine differs from the "
+                "content sent. It was left in place.\n---\n"
+                + region_text
+            )
+        _audit({**audit_event, "status": "ok"})
+        result = "status: ok\n" + header + f"sha256: {expected_sha}\n"
+        if make_executable:
+            result += "executable: true\n"
+        return result
 
 
 # Per-session snapshots for read diffing: session_id -> last seen lines.
@@ -660,7 +900,7 @@ async def send(
     press_enter: bool = False,
 ) -> str:
     """Send raw text to the target session without waiting. Use for
-    interactive programs, prompts, and daemons — anything where there is
+    interactive programs, prompts, and daemons, anything where there is
     no shell command to wait for.
 
     Args:

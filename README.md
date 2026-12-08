@@ -186,6 +186,36 @@ Treat the file like your shell history: it can contain sensitive
 command text. To move it, set `ITERM_TAKEOVER_AUDIT_LOG` to a path in
 the server's environment; set it to `off` to disable logging.
 
+## Troubleshooting
+
+**Client says the server failed to start.** First check whether the
+process ever ran:
+
+```bash
+tail -5 ~/.local/share/iterm-takeover-mcp/startup.log
+```
+
+- A fresh `started` line means the process did start, and the failure
+  is in the client's spawn or handshake. Check the registered
+  command and `args` in the client's settings, and that the client
+  can read the install location (a repo under a protected folder
+  like `~/Documents` is a known suspect on macOS).
+- No fresh line means the process never started at all. Run the
+  binary directly to see the real error:
+
+  ```bash
+  echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}' | /path/to/iterm-takeover-mcp/.venv/bin/iterm-takeover-mcp
+  ```
+
+  A healthy reply starts with `{"jsonrpc":"2.0","id":1,"result":`.
+  (Blank lines fed to the server on stdin are invalid JSON and will
+  print errors. That is normal for a stdio server, not a failure.)
+
+One note for reading handshake replies: the `serverInfo.version`
+field reports the installed MCP library version (e.g. `1.30.0`), not
+this project's version. The project's version is in the startup log
+and in `pyproject.toml`.
+
 ## License
 
 MIT

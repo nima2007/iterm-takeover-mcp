@@ -14,7 +14,9 @@ inside the session (user.mcp_enabled). No tool can create that mark,
 and the resolver refuses unenabled sessions even when addressed by
 explicit ID — so the owner always has panes the agent cannot touch.
 Every tool action is appended to a local audit log (on by default;
-see the README).
+see the README). The server also writes one line to a startup log
+each time the process starts and stops, so a client reporting "the
+server failed to start" can be checked against evidence.
 
 Tools:
     list_sessions   every session, with IDs, ttys, and tag status
@@ -38,12 +40,15 @@ import json
 import os
 import pathlib
 import re
+import sys
 import uuid
 from datetime import datetime, timezone
 from typing import Any
 
 import iterm2
 from mcp.server.fastmcp import FastMCP
+
+__version__ = "2.0.2"
 
 mcp = FastMCP(
     "iterm-takeover-mcp",
@@ -170,6 +175,54 @@ def _output_fingerprint(output: str) -> dict[str, Any]:
         "output_chars": len(output),
         "output_sha256": hashlib.sha256(output.encode("utf-8")).hexdigest()[:12],
     }
+
+
+# ---------------------------------------------------------------------------
+# Startup log: one line when the server process starts, one when it
+# stops, so a client that reports "the server failed to start" can be
+# answered with evidence instead of a guess. A fresh "started" line
+# means the process did start and the failure is in the client's
+# spawn/handshake; no fresh line means the process never ran at all
+# (check the registered command/path and whether the client can read
+# the install location). Same directory and 0600 file as the audit
+# log; set $ITERM_TAKEOVER_STARTUP_LOG to "off" to disable. Never
+# raises, and writes to a file, never to stdout, so it cannot corrupt
+# the MCP stream.
+# ---------------------------------------------------------------------------
+
+_STARTUP_ENV = "ITERM_TAKEOVER_STARTUP_LOG"
+
+
+def _startup_log_path() -> pathlib.Path | None:
+    raw = os.environ.get(_STARTUP_ENV)
+    if raw is not None:
+        if raw.strip().lower() in ("", "off", "none", "disable", "disabled"):
+            return None
+        return pathlib.Path(raw).expanduser()
+    return (
+        pathlib.Path.home()
+        / ".local"
+        / "share"
+        / "iterm-takeover-mcp"
+        / "startup.log"
+    )
+
+
+def _startup_log(event: dict[str, Any]) -> None:
+    try:
+        path = _startup_log_path()
+        if path is None:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        record = {"ts": datetime.now(timezone.utc).isoformat(), **event}
+        line = json.dumps(record, ensure_ascii=False) + "\n"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, line.encode("utf-8"))
+        finally:
+            os.close(fd)
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -685,7 +738,24 @@ async def send_control(character: str, session_id: str | None = None) -> str:
 
 
 def main() -> None:
-    mcp.run()
+    _startup_log(
+        {
+            "event": "started",
+            "version": __version__,
+            "pid": os.getpid(),
+            "argv0": sys.argv[0] if sys.argv else "",
+            "cwd": os.getcwd(),
+            "stdin_is_tty": sys.stdin.isatty(),
+            "home_set": "HOME" in os.environ,
+        }
+    )
+    try:
+        mcp.run()
+    except Exception as exc:  # noqa: BLE001 - logged, then re-raised
+        _startup_log({"event": "error", "error": repr(exc)})
+        raise
+    finally:
+        _startup_log({"event": "stopped", "version": __version__})
 
 
 if __name__ == "__main__":

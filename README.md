@@ -1,7 +1,7 @@
 # iterm-takeover-mcp
 
-An MCP server for taking over an **existing** iTerm2 session — one you
-opened yourself — and driving it from an AI agent.
+An MCP server for taking over an **existing** iTerm2 session, one you
+opened yourself, and driving it from an AI agent.
 
 The workflow it exists for: you SSH into a machine yourself (nested hops,
 interactive auth, jump hosts, whatever your setup takes), and *then* the
@@ -12,7 +12,7 @@ you already authenticated, over iTerm2's official Python API.
 ## Design
 
 This server is deliberately thin and opinionated. It is built around
-one workflow — taking over a session you opened yourself — and a few
+one workflow (taking over a session you opened yourself) and a few
 choices that follow from it:
 
 - **Deterministic targeting.** Sessions are addressed by stable session
@@ -23,7 +23,7 @@ choices that follow from it:
   (sentinel-based). On timeout it reports `still_running` with the
   output so far instead of hanging or failing.
 - **Scrollback-aware reads.** `read` returns output new since your last
-  read, scrollback included — built for monitoring long-running
+  read, scrollback included, built for monitoring long-running
   commands and daemons.
 - **No guardrails inside an enabled session.** No permission tiers,
   no approval workflow. This server is for machines and sessions you
@@ -32,7 +32,7 @@ choices that follow from it:
 - **Human-enabled, and enforced.** A session can be driven only if
   you enabled it from inside that session (`user.mcp_enabled`). No
   tool can create that mark, and the server refuses unenabled
-  sessions even when an agent addresses them by explicit ID — so you
+  sessions even when an agent addresses them by explicit ID, so you
   always have panes the agent cannot read or touch.
 - **Audited, not gated.** Every tool action is appended to a local
   audit log (below), so you can review afterwards exactly what the
@@ -66,7 +66,7 @@ python3 -m venv .venv
 
 ## Register with your MCP client
 
-This is a standard stdio MCP server — any MCP client can launch it.
+This is a standard stdio MCP server. Any MCP client can launch it.
 What every registration below comes down to is one command:
 
 - **uv install:** command `uv`, args
@@ -85,13 +85,13 @@ muse mcp add iterm-takeover --user -- /path/to/iterm-takeover-mcp/.venv/bin/iter
 ```
 
 (If you run commands longer than 5 minutes, add `"tool_timeout_sec": 1800`
-to the server's entry in `~/.config/muse/settings.json` — `run`
+to the server's entry in `~/.config/muse/settings.json`; `run`
 accepts timeouts up to 1800s.)
 
 ### Other clients
 
 Most other clients (Claude Desktop, Cursor, and many more) take the
-same JSON shape in their MCP settings file — for example
+same JSON shape in their MCP settings file, for example
 `claude_desktop_config.json` or `mcp.json`:
 
 ```json
@@ -144,10 +144,10 @@ VS Code spells the top-level key `"servers"` instead of
    run them at a shell prompt).
 3. Run your agent in a *different* terminal/app, and ask it to work in
    the session. First smoke test: ask it to run `hostname; whoami; pwd`
-   — the hostname should be your innermost SSH host.
+   The hostname should be your innermost SSH host.
 
 One habit to keep: tell the agent not to run `exit`/`logout` unless you
-asked — leaving the innermost shell silently lands it on an intermediate
+asked. Leaving the innermost shell silently lands it on an intermediate
 host.
 
 ## Tools
@@ -157,7 +157,7 @@ host.
 | `list_sessions` | All sessions with IDs, ttys, names, tag and focus status |
 | `run` | Run a single-line shell command; wait; return new output + exit code; `still_running` + partial output on timeout |
 | `read` | Output new since the last read of that session (scrollback included) |
-| `send` | Raw text (optional Enter), never waits — interactive programs, daemons, prompts |
+| `send` | Raw text (optional Enter), never waits; interactive programs, daemons, prompts |
 | `send_control` | Ctrl-C / Ctrl-Z / Ctrl-D / Esc / telnet escape / Enter / Tab |
 
 `run`'s sentinel is queued as terminal input right after your command,
@@ -173,11 +173,11 @@ permissions). Each line carries a UTC timestamp, the tool, and the
 session ID, plus per-tool detail:
 
 - `run`: the full command, its status, and its exit code. The output
-  itself is *not* stored — only its length and a truncated SHA-256, so
+  itself is *not* stored, only its length and a truncated SHA-256, so
   you can verify what came back against the terminal's scrollback
   without the log duplicating it.
 - `send`: character count and a 100-character preview (this is the
-  interactive channel, where prompts — occasionally sensitive ones —
+  interactive channel, where prompts (occasionally sensitive ones)
   get answered).
 - `read`, `list_sessions`, `send_control`: what was asked and how
   much came back.
